@@ -82,7 +82,7 @@ def main():
     try:
         tone(tmp + "/app.wav", APP_HZ, APP_AMP, 60)
         tone(tmp + "/mic.wav", MIC_HZ, MIC_AMP, 60)
-        spawn("pipewire", "pipewire")
+        pipewire = spawn("pipewire", "pipewire")
         time.sleep(1)
         spawn("wireplumber", "wireplumber")
         time.sleep(1)
@@ -90,11 +90,17 @@ def main():
                         "{ factory.name=support.null-audio-sink node.name=fake_mic node.description=\"Fake Mic\" "
                         "media.class=Audio/Source/Virtual audio.position=[FL FR] object.linger=true }"],
                        env=env, check=True, capture_output=True)
+        subprocess.run(["pw-cli", "create-node", "adapter",
+                        "{ factory.name=support.null-audio-sink node.name=speakers node.description=Speakers "
+                        "media.class=Audio/Sink audio.position=[FL FR] priority.session=1000 object.linger=true }"],
+                       env=env, check=True, capture_output=True)
         wait_for("fake_mic:input_FL", "pw-link", "-i")
+        wait_for("speakers:playback_FL", "pw-link", "-i")
         spawn("mic", "pw-play", "--target", "0", "-P", "node.name=mic_tone", tmp + "/mic.wav")
         wait_for("mic_tone:output_FR", "pw-link", "-o")
         for ch in ("FL", "FR"):
             subprocess.run(["pw-link", f"mic_tone:output_{ch}", f"fake_mic:input_{ch}"], env=env, check=True)
+            subprocess.run(["pw-link", f"mic_tone:output_{ch}", f"speakers:playback_{ch}"], env=env, check=True)
 
         out = subprocess.run([binary, "devices"], env=env, capture_output=True, text=True)
         print(out.stdout.rstrip())
@@ -118,11 +124,26 @@ def main():
         expect("levels changed while running", record("levels"), APP_AMP, MIC_AMP * 10 ** (-12 / 20))
         command("mute mic")
         expect("mic muted", record("muted"), APP_AMP, 0)
+        command("unmute mic")
+        command("mic 0")
+        # Unplug the microphone. The session manager then links the monitor of
+        # the speakers, which play the microphone tone too.
+        subprocess.run(["pw-cli", "destroy", "fake_mic"], env=env, check=True, capture_output=True)
+        wait_for("speakers:monitor_FL", "pw-link", "-l")
+        expect("input unplugged: no substitute is mixed in", record("unplugged"), APP_AMP, 0)
         command("levels")
         command("quit")
         assert bridge.wait(5) == 0, "bridge did not exit cleanly"
         with open(tmp + "/bridge.log") as f:
             print(f.read().rstrip())
+
+        bridge = spawn("bridge2", binary, "run", stdin=subprocess.DEVNULL)
+        wait_for("patchwyrm_source", "pw-link", "-o")
+        pipewire.kill()
+        ok = bridge.wait(5) == 1
+        print("ok   the bridge fails when PipeWire dies" if ok else "FAIL the bridge exited without an error")
+        if not ok:
+            failures.append("PipeWire died")
     except Exception as e:
         failures.append(str(e))
         print("ERROR", e)

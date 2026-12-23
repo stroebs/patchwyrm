@@ -100,6 +100,11 @@ int run(int argc, char** argv)
 
     while (!g_stop) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!backend->alive()) {
+            // A failure, so that a service manager starts the bridge again.
+            std::fprintf(stderr, "patchwyrm: the audio system stopped, and the Patchwyrm devices with it\n");
+            return 1;
+        }
         std::vector<std::string> batch;
         {
             std::lock_guard lock(mutex);
