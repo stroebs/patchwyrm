@@ -11,6 +11,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 if(MSVC)
+  # Static C++ runtime, so patchwyrm.exe needs no redistributable.
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   add_compile_options(/W4 /utf-8 /permissive-)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()

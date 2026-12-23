@@ -21,11 +21,17 @@ Early: version 0.1.
 | Platform | Needs | How it works | Tested |
 |---|---|---|---|
 | Linux | PipeWire 1.0+ | User-space sink and source | End to end, in CI |
-| macOS | Tahoe 26.5.1+ | User-space Core Audio HAL plug-in | See the CI run |
-| Windows | 11 26H2+ (build 26300) | Kernel-mode WaveRT driver | Compiled, analyzed and INF-checked; the mixing code is unit tested. **Not yet loaded on a real machine** |
+| macOS | Tahoe 26.5.1+ | User-space Core Audio HAL plug-in | **Not yet compiled or tested** |
+| Windows x64 | 11 26H2+ (build 26300) | Kernel-mode WaveRT driver | Compiled, analyzed and INF-checked; the mixing code is unit tested. **Not yet loaded on a real machine** |
 
 **Try the Windows driver in a virtual machine first.** A bug in a kernel driver
 can crash the whole system.
+
+## Download
+
+[Releases](https://github.com/stroebs/patchwyrm/releases) has builds for Linux
+x64 and Windows x64. The Windows driver there is unsigned, so it is only for
+test machines: follow [docs/windows.md](docs/windows.md).
 
 ## Use
 
@@ -77,3 +83,7 @@ buffer is and resamples very slightly to hold it steady. PipeWire does this itse
   macOS, on top of the input device's own latency.
 - Whatever plays to Patchwyrm can be recorded by any app that is allowed to use
   audio inputs, as with any virtual cable.
+
+## License
+
+[MIT](LICENSE)

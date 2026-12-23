@@ -1,6 +1,8 @@
 name: CI
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
 permissions:
   contents: read
@@ -12,17 +14,33 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake pkg-config libpipewire-0.3-dev pipewire pipewire-bin wireplumber dbus
-      - run: cmake -B build && cmake --build build -j
+      # Static C++ runtime, so the release needs only glibc and PipeWire.
+      - run: cmake -B build -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" && cmake --build build -j
       - run: ctest --test-dir build --output-on-failure -j5
       - name: End to end through a private PipeWire
         run: dbus-run-session -- python3 tests/linux_e2e.py build/patchwyrm
+      - name: Package
+        run: |
+          mkdir -p dist/patchwyrm-linux-x64
+          cp build/patchwyrm drivers/linux/patchwyrm.service README.md LICENSE dist/patchwyrm-linux-x64/
+          strip dist/patchwyrm-linux-x64/patchwyrm
+          ldd dist/patchwyrm-linux-x64/patchwyrm
+          objdump -T dist/patchwyrm-linux-x64/patchwyrm | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+          tar -C dist --owner=0 --group=0 -czf patchwyrm-linux-x64.tar.gz patchwyrm-linux-x64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64
+          path: patchwyrm-linux-x64.tar.gz
+          if-no-files-found: error
 
   macos:
+    # Disabled: no runner picks this job up. Build and test on a Mac instead.
+    if: false
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sw_vers && cmake -B build && cmake --build build -j
       - run: ctest --test-dir build --output-on-failure -j5
       - name: Loopback through the installed plug-in
@@ -35,23 +53,54 @@ jobs:
 
   windows:
     runs-on: windows-2025
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Bridge and core tests
-        if: matrix.arch == 'x64'
         shell: pwsh
         run: |
           cmake -B build/app -A x64
+          if ($LASTEXITCODE) { exit 1 }
           cmake --build build/app --config Release
+          if ($LASTEXITCODE) { exit 1 }
           ctest --test-dir build/app -C Release --output-on-failure -j5
       - name: Driver
         shell: pwsh
         # Matches the SDK on the runner image.
-        run: ./scripts/build-driver.ps1 -Arch ${{ matrix.arch }} -FetchWdk -WdkPackageVersion 10.0.26100.6584 -OutDir build/driver
-      - name: Test-sign with a throwaway key
+        run: ./scripts/build-driver.ps1 -FetchWdk -WdkPackageVersion 10.0.26100.6584 -OutDir build/driver
+      - name: Package (driver unsigned)
+        shell: pwsh
+        run: |
+          $d = 'dist/patchwyrm-windows-x64'
+          New-Item -ItemType Directory -Force "$d/driver" | Out-Null
+          Copy-Item build/driver/package/* "$d/driver"
+          Copy-Item build/app/Release/patchwyrm.exe, build/driver/patchwyrm.pdb, scripts/test-sign-driver.ps1, docs/windows.md, README.md, LICENSE $d
+          Compress-Archive $d patchwyrm-windows-x64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: patchwyrm-windows-x64.zip
+          if-no-files-found: error
+      - name: Test-sign a copy with a throwaway key
         shell: pwsh
         run: ./scripts/test-sign-driver.ps1 -Package build/driver/package
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          cd dist
+          sha256sum patchwyrm-* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Patchwyrm $GITHUB_REF_NAME" --notes-file "../docs/releases/$GITHUB_REF_NAME.md" \
+            patchwyrm-linux-x64.tar.gz patchwyrm-windows-x64.zip SHA256SUMS.txt

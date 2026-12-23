@@ -21,14 +21,15 @@ characters: clone somewhere shorter.
 Use a virtual machine with a snapshot. Test signing lowers that machine's
 protection against malicious drivers, and it needs Secure Boot turned off.
 
-1. Sign the package on the build machine:
+1. Sign the package, on a machine with the Windows SDK (from a release zip, run
+   `./test-sign-driver.ps1 -Package driver` in the unpacked folder instead):
 
    ```powershell
    ./scripts/test-sign-driver.ps1 -Package build/driver-x64/package
    ```
 
-2. Copy the package and `patchwyrm.exe` to the test machine. There, in an
-   administrator PowerShell:
+2. Copy the package and `patchwyrm.exe` into one folder on the test machine. There,
+   in an administrator PowerShell:
 
    ```powershell
    bcdedit /set testsigning on
