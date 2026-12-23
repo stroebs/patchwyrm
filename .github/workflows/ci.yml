@@ -1,0 +1,57 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake pkg-config libpipewire-0.3-dev pipewire pipewire-bin wireplumber dbus
+      - run: cmake -B build && cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure -j5
+      - name: End to end through a private PipeWire
+        run: dbus-run-session -- python3 tests/linux_e2e.py build/patchwyrm
+
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers && cmake -B build && cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure -j5
+      - name: Loopback through the installed plug-in
+        run: |
+          sh scripts/install-macos.sh build/Patchwyrm.driver
+          for i in $(seq 20); do system_profiler SPAudioDataType | grep -q Patchwyrm && break; sleep 1; done
+          system_profiler SPAudioDataType
+          build/patchwyrm devices
+          build/macos_loopback
+
+  windows:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bridge and core tests
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          cmake -B build/app -A x64
+          cmake --build build/app --config Release
+          ctest --test-dir build/app -C Release --output-on-failure -j5
+      - name: Driver
+        shell: pwsh
+        # Matches the SDK on the runner image.
+        run: ./scripts/build-driver.ps1 -Arch ${{ matrix.arch }} -FetchWdk -WdkPackageVersion 10.0.26100.6584 -OutDir build/driver
+      - name: Test-sign with a throwaway key
+        shell: pwsh
+        run: ./scripts/test-sign-driver.ps1 -Package build/driver/package

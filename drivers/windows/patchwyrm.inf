@@ -1,0 +1,91 @@
+; Patchwyrm virtual audio cable
+; Windows 11 26H2 (build 26300) and later.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+DriverVer   = 12/23/2026,0.1.0.0
+CatalogFile = patchwyrm.cat
+PnpLockdown = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+patchwyrm.sys = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Manufacturer]
+%Provider% = Models,NT$ARCH$.10.0...26300
+
+[Models.NT$ARCH$.10.0...26300]
+%DeviceDesc% = Patchwyrm, ROOT\Patchwyrm
+
+[Patchwyrm.NT]
+Include   = ks.inf,wdmaudio.inf
+Needs     = KS.Registration,WDMAUDIO.Registration
+CopyFiles = Patchwyrm.Files
+
+[Patchwyrm.Files]
+patchwyrm.sys
+
+[Patchwyrm.NT.Interfaces]
+AddInterface = %KSCATEGORY_AUDIO%,    "WaveRender",  If.WaveRender
+AddInterface = %KSCATEGORY_RENDER%,   "WaveRender",  If.WaveRender
+AddInterface = %KSCATEGORY_REALTIME%, "WaveRender",  If.WaveRender
+AddInterface = %KSCATEGORY_AUDIO%,    "TopoRender",  If.TopoRender
+AddInterface = %KSCATEGORY_TOPOLOGY%, "TopoRender",  If.TopoRender
+AddInterface = %KSCATEGORY_AUDIO%,    "WaveCapture", If.WaveCapture
+AddInterface = %KSCATEGORY_CAPTURE%,  "WaveCapture", If.WaveCapture
+AddInterface = %KSCATEGORY_REALTIME%, "WaveCapture", If.WaveCapture
+AddInterface = %KSCATEGORY_AUDIO%,    "TopoCapture", If.TopoCapture
+AddInterface = %KSCATEGORY_TOPOLOGY%, "TopoCapture", If.TopoCapture
+
+[If.WaveRender]
+AddReg = If.WaveRender.Reg
+[If.WaveRender.Reg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%DeviceDesc%
+
+[If.TopoRender]
+AddReg = If.TopoRender.Reg
+[If.TopoRender.Reg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%DeviceDesc%
+
+[If.WaveCapture]
+AddReg = If.WaveCapture.Reg
+[If.WaveCapture.Reg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%DeviceDesc%
+
+[If.TopoCapture]
+AddReg = If.TopoCapture.Reg
+[If.TopoCapture.Reg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%DeviceDesc%
+
+[Patchwyrm.NT.Services]
+AddService = Patchwyrm,0x00000002,Patchwyrm.Service
+
+[Patchwyrm.Service]
+DisplayName   = %DeviceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\patchwyrm.sys
+
+[Strings]
+Provider   = "Patchwyrm"
+DeviceDesc = "Patchwyrm"
+DiskName   = "Patchwyrm installation files"
+Proxy.CLSID          = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO     = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER    = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE   = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME  = "{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_TOPOLOGY  = "{DDA54A40-1E4C-11D1-A050-405705C10000}"

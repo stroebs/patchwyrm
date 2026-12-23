@@ -1,0 +1,15 @@
+# systemd user unit: keeps the Patchwyrm devices available while logged in.
+# Copy to ~/.config/systemd/user/, then: systemctl --user enable --now patchwyrm
+[Unit]
+Description=Patchwyrm virtual audio cable
+After=pipewire.service wireplumber.service
+Requires=pipewire.service
+
+[Service]
+# Add e.g. "--mic default --mic-level -6" to mix in an input.
+ExecStart=%h/.local/bin/patchwyrm run
+StandardInput=null
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
