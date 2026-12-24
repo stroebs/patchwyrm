@@ -10,6 +10,7 @@ Requires=pipewire.service
 ExecStart=%h/.local/bin/patchwyrm run
 StandardInput=null
 Restart=on-failure
+RestartSec=3
 
 [Install]
 WantedBy=default.target

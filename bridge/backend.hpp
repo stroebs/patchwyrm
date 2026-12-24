@@ -31,6 +31,7 @@ public:
     virtual void levels_changed() {} // push Shared's gains to the driver
     virtual void refresh_meters() {} // pull peaks from the driver into Shared
     virtual bool has_app_meter() const { return true; }
+    virtual bool alive() const { return true; } // false once the devices are gone for good
 };
 
 std::unique_ptr<Backend> make_backend(Shared& shared);

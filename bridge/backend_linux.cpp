@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <set>
 
 #include "backend.hpp"
 #include "patchwyrm/dsp.hpp"
@@ -32,6 +33,7 @@ public:
     {
         if (!loop_) return;
         pw_thread_loop_stop(loop_);
+        if (registry_) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry_));
         for (auto* s : {mic_, source_, sink_})
             if (s) pw_stream_destroy(s);
         pw_thread_loop_destroy(loop_);
@@ -39,7 +41,7 @@ public:
 
     void start(const std::string& mic) override
     {
-        const std::string target = mic.empty() || mic == "default" ? "" : find_input(mic).id;
+        target_ = mic.empty() || mic == "default" ? "" : find_input(mic).id;
         loop_ = pw_thread_loop_new("patchwyrm", nullptr);
         if (!loop_) throw std::runtime_error("cannot create the PipeWire loop");
 
@@ -52,12 +54,15 @@ public:
         if (!mic.empty()) {
             auto* p = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_NODE_NAME,
                                         "patchwyrm_mic", PW_KEY_NODE_DESCRIPTION, "Patchwyrm mixed-in input", nullptr);
-            if (!target.empty()) pw_properties_set(p, PW_KEY_TARGET_OBJECT, target.c_str());
+            if (!target_.empty()) pw_properties_set(p, PW_KEY_TARGET_OBJECT, target_.c_str());
             mic_ = stream("Patchwyrm input", &kMicEvents, p);
         }
         connect(sink_, PW_DIRECTION_INPUT);
         connect(source_, PW_DIRECTION_OUTPUT);
-        if (mic_) connect(mic_, PW_DIRECTION_INPUT);
+        if (mic_) {
+            connect(mic_, PW_DIRECTION_INPUT);
+            watch_mic();
+        }
         if (pw_thread_loop_start(loop_) < 0) throw std::runtime_error("cannot start the PipeWire loop");
 
         // Wait until the devices are really there, or report why not.
@@ -67,9 +72,12 @@ public:
         while (error_.empty() && !(ready(sink_) && ready(source_)))
             if (pw_thread_loop_timed_wait_full(loop_, &deadline) < 0) error_ = "timed out talking to PipeWire";
         const std::string e = error_;
+        started_ = true;
         pw_thread_loop_unlock(loop_);
         if (!e.empty()) throw std::runtime_error("PipeWire: " + e);
     }
+
+    bool alive() const override { return !lost_; }
 
 private:
     static bool ready(pw_stream* s) { return pw_stream_get_state(s, nullptr) >= PW_STREAM_STATE_PAUSED; }
@@ -111,11 +119,51 @@ private:
     static void on_state(void* p, pw_stream_state, pw_stream_state state, const char* error)
     {
         auto& b = self(p);
+        // The cable's own streams never disconnect while PipeWire is up.
+        if (b.started_ && (gone(b.sink_) || gone(b.source_))) b.lost_ = true;
         if (state == PW_STREAM_STATE_ERROR) {
             std::fprintf(stderr, "patchwyrm: PipeWire: %s\n", error ? error : "unknown error");
             b.error_ = error ? error : "unknown error";
         }
         pw_thread_loop_signal(b.loop_, false);
+    }
+
+    static bool gone(pw_stream* s) { return pw_stream_get_state(s, nullptr) <= PW_STREAM_STATE_UNCONNECTED; }
+
+    // When the wanted input is unplugged, the session manager links us to
+    // something else, even to a monitor of the speakers. Nobody asked to share
+    // that, so stay silent until the input returns. A link made while the
+    // wanted input exists is the user's own choice (e.g. in pavucontrol).
+    void watch_mic()
+    {
+        registry_ = pw_core_get_registry(pw_stream_get_core(mic_), PW_VERSION_REGISTRY, 0);
+        if (!registry_) throw std::runtime_error("cannot watch the PipeWire devices");
+        static const pw_registry_events ev = [] {
+            pw_registry_events e{};
+            e.version = PW_VERSION_REGISTRY_EVENTS;
+            e.global = on_global;
+            e.global_remove = [](void* p, uint32_t id) { self(p).wanted_.erase(id); };
+            return e;
+        }();
+        pw_registry_add_listener(registry_, &registry_hook_, &ev, this);
+    }
+    static void on_global(void* p, uint32_t id, uint32_t, const char* type, uint32_t, const spa_dict* props)
+    {
+        auto& b = self(p);
+        if (!props) return;
+        const auto get = [&](const char* k) { const char* v = spa_dict_lookup(props, k); return std::string(v ? v : ""); };
+        if (!std::strcmp(type, PW_TYPE_INTERFACE_Node)) {
+            const std::string name = get(PW_KEY_NODE_NAME);
+            if (get(PW_KEY_MEDIA_CLASS).rfind("Audio/Source", 0) == 0 && name != kSourceName &&
+                (b.target_.empty() || name == b.target_))
+                b.wanted_.insert(id);
+        } else if (!std::strcmp(type, PW_TYPE_INTERFACE_Link) &&
+                   get(PW_KEY_LINK_INPUT_NODE) == std::to_string(pw_stream_get_node_id(b.mic_))) {
+            const bool substitute = b.wanted_.empty();
+            if (b.substitute_.exchange(substitute) != substitute)
+                std::fprintf(stderr, substitute ? "patchwyrm: the mixed-in input is missing; silent until it appears\n"
+                                                : "patchwyrm: the mixed-in input is there again\n");
+        }
     }
 
     // The process callbacks below all run on PipeWire's one data thread.
@@ -158,7 +206,7 @@ private:
         // Within a cycle the source may run before or after the inputs, and
         // the order can change. Two cycles of buffer cover both.
         const size_t prime = size_t(frames) * 2, limit = size_t(frames) * 4;
-        const float app_target = shared_.app_gain, mic_target = shared_.mic_gain;
+        const float app_target = shared_.app_gain, mic_target = substitute_ ? 0.f : shared_.mic_gain.load();
         float peak_app = 0, peak_mic = 0, peak_out = 0;
         while (frames) {
             const uint32_t n = std::min<uint32_t>(frames, kBlock);
@@ -198,7 +246,12 @@ private:
     Shared& shared_;
     pw_thread_loop* loop_ = nullptr;
     pw_stream *sink_ = nullptr, *source_ = nullptr, *mic_ = nullptr;
-    std::string error_;
+    std::string error_, target_; // target_: the wanted input's node name, empty for the default
+    pw_registry* registry_ = nullptr;
+    spa_hook registry_hook_{};
+    std::set<uint32_t> wanted_; // ids of the inputs that --mic asked for
+    bool started_ = false;
+    std::atomic<bool> substitute_{false}, lost_{false};
     wyrm::Ring app_ring_{32768}, mic_ring_{32768};
     wyrm::PrimedReader app_reader_{app_ring_}, mic_reader_{mic_ring_};
     float app_gain_ = 0, mic_gain_ = 0;
