@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET 26.5)
 endif()
-project(patchwyrm VERSION 0.1.0 LANGUAGES CXX)
+project(patchwyrm VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,6 +29,10 @@ if(WIN32)
   # The kernel driver itself is built by scripts/build-driver.ps1.
   target_sources(patchwyrm PRIVATE bridge/backend_windows.cpp)
   target_link_libraries(patchwyrm PRIVATE ole32 avrt setupapi newdev)
+
+  # Needs the driver installed, so it is not a CTest test.
+  add_executable(windows_loopback tests/windows_loopback.cpp)
+  target_link_libraries(windows_loopback PRIVATE patchwyrm_core ole32 setupapi)
 elseif(APPLE)
   target_sources(patchwyrm PRIVATE bridge/backend_macos.cpp)
   target_link_libraries(patchwyrm PRIVATE "-framework CoreAudio" "-framework CoreFoundation"

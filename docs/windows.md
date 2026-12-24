@@ -48,6 +48,21 @@ protection against malicious drivers, and it needs Secure Boot turned off.
 settings. `patchwyrm uninstall` removes them. Turning on Driver Verifier for
 `patchwyrm.sys` while testing is a good idea.
 
+## Test it in Hyper-V
+
+`scripts/test-driver-vm.ps1` does all of the above in a virtual machine: it
+installs Windows from an ISO, turns on test signing and Driver Verifier, takes a
+checkpoint named "clean", then installs the driver and checks that audio passes
+through it. Put `patchwyrm.exe`, `windows_loopback.exe` and the test-signed
+package (as `driver`) in one folder and run, in an administrator Windows PowerShell:
+
+```powershell
+./scripts/test-driver-vm.ps1 -Payload build/vm-payload -Iso path/to/windows.iso
+```
+
+Later runs need only `-Payload`; add `-Restore` to start from the checkpoint.
+Close Hyper-V's "enhanced session" prompt, as those sessions hide audio devices.
+
 ## Release signing
 
 To run on ordinary machines the driver must be signed by Microsoft. That takes

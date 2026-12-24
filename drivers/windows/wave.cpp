@@ -50,18 +50,17 @@ PCCONNECTION_DESCRIPTOR g_renderConnections[] = {{PCFILTER_NODE, WAVE_PIN_STREAM
 PCCONNECTION_DESCRIPTOR g_captureConnections[] = {{PCFILTER_NODE, WAVE_PIN_BRIDGE, 0, 1},
                                                   {0, 0, PCFILTER_NODE, WAVE_PIN_STREAM}};
 
-// Returns 16 or 32, or 0 when the format is not one we take. `size` is the
-// number of readable bytes at `format`.
-ULONG FormatBits(const KSDATAFORMAT* format, ULONG size)
+// Returns 16 or 32, or 0 when the format is not one we take.
+ULONG FormatBits(const KSDATAFORMAT* format)
 {
-    if (size < sizeof(KSDATAFORMAT_WAVEFORMATEX) || format->FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX) ||
+    if (format->FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX) ||
         !IsEqualGUIDAligned(format->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
         !IsEqualGUIDAligned(format->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX))
         return 0;
     const WAVEFORMATEX& w = reinterpret_cast<const KSDATAFORMAT_WAVEFORMATEX*>(format)->WaveFormatEx;
     if (w.wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
         constexpr ULONG extensible = sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEXTENSIBLE);
-        if (size < extensible || format->FormatSize < extensible ||
+        if (format->FormatSize < extensible ||
             w.cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))
             return 0;
         const auto& x = reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(w);
@@ -78,42 +77,14 @@ ULONG FormatBits(const KSDATAFORMAT* format, ULONG size)
     return w.wBitsPerSample;
 }
 
-// The audio engine asks "would you take this format?" before opening a stream.
-NTSTATUS NTAPI ProposeFormat(PPCPROPERTY_REQUEST request)
-{
-    if (request->InstanceSize < sizeof(ULONG)) return STATUS_INVALID_PARAMETER;
-    if (*static_cast<PULONG>(request->Instance) != WAVE_PIN_STREAM) return STATUS_INVALID_DEVICE_REQUEST;
-
-    if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
-        if (request->ValueSize >= sizeof(ULONG)) {
-            *static_cast<PULONG>(request->Value) = request->PropertyItem->Flags;
-            request->ValueSize = sizeof(ULONG);
-            return STATUS_SUCCESS;
-        }
-        const bool probe = request->ValueSize == 0;
-        request->ValueSize = sizeof(ULONG);
-        return probe ? STATUS_BUFFER_OVERFLOW : STATUS_BUFFER_TOO_SMALL;
-    }
-    if (request->Verb & KSPROPERTY_TYPE_SET) {
-        if (request->ValueSize == 0) {
-            request->ValueSize = sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEXTENSIBLE);
-            return STATUS_BUFFER_OVERFLOW;
-        }
-        return FormatBits(static_cast<const KSDATAFORMAT*>(request->Value), request->ValueSize) ? STATUS_SUCCESS
-                                                                                               : STATUS_NO_MATCH;
-    }
-    return STATUS_INVALID_DEVICE_REQUEST;
-}
-
-PCPROPERTY_ITEM g_properties[] = {{&KSPROPSETID_Pin, KSPROPERTY_PIN_PROPOSEDATAFORMAT,
-                                   KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_BASICSUPPORT, ProposeFormat}};
-DEFINE_PCAUTOMATION_TABLE_PROP(g_automation, g_properties);
-
-PCFILTER_DESCRIPTOR g_renderFilter = {0, &g_automation, sizeof(PCPIN_DESCRIPTOR), ARRAYSIZE(g_renderPins),
+// No KSPROPERTY_PIN_PROPOSEDATAFORMAT handler: with one that turned down other
+// formats, Windows marked both devices "not present". Without it, Windows goes
+// by the data ranges above.
+PCFILTER_DESCRIPTOR g_renderFilter = {0, nullptr, sizeof(PCPIN_DESCRIPTOR), ARRAYSIZE(g_renderPins),
                                       g_renderPins, sizeof(PCNODE_DESCRIPTOR), ARRAYSIZE(g_renderNodes),
                                       g_renderNodes, ARRAYSIZE(g_renderConnections), g_renderConnections,
                                       0, nullptr};
-PCFILTER_DESCRIPTOR g_captureFilter = {0, &g_automation, sizeof(PCPIN_DESCRIPTOR), ARRAYSIZE(g_capturePins),
+PCFILTER_DESCRIPTOR g_captureFilter = {0, nullptr, sizeof(PCPIN_DESCRIPTOR), ARRAYSIZE(g_capturePins),
                                        g_capturePins, sizeof(PCNODE_DESCRIPTOR), ARRAYSIZE(g_captureNodes),
                                        g_captureNodes, ARRAYSIZE(g_captureConnections), g_captureConnections,
                                        0, nullptr};
@@ -278,9 +249,47 @@ STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDescription(PPCFILTER_DESCRIPTOR* out)
 }
 
 STDMETHODIMP_(NTSTATUS)
-WaveMiniport::DataRangeIntersection(ULONG, PKSDATARANGE, PKSDATARANGE, ULONG, PVOID, PULONG)
+WaveMiniport::DataRangeIntersection(ULONG pin, PKSDATARANGE client, PKSDATARANGE own, ULONG size, PVOID out,
+                                    PULONG outSize)
 {
-    return STATUS_NOT_IMPLEMENTED; // PortCls intersects plain PCM ranges itself
+    if (pin != WAVE_PIN_STREAM) return STATUS_NOT_IMPLEMENTED; // PortCls does the analog side
+    // PortCls would do this side too, but Windows then takes only 16 bit.
+    const auto wants = [](const GUID& asked, const GUID& have) {
+        return IsEqualGUIDAligned(asked, have) || IsEqualGUIDAligned(asked, KSDATAFORMAT_TYPE_WILDCARD);
+    };
+    if (client->FormatSize < sizeof(KSDATARANGE_AUDIO) || !wants(client->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !wants(client->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
+        !wants(client->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX))
+        return STATUS_NO_MATCH;
+    const auto& c = reinterpret_cast<const KSDATARANGE_AUDIO&>(*client);
+    const ULONG bits = reinterpret_cast<const KSDATARANGE_AUDIO*>(own)->MaximumBitsPerSample;
+    if (c.MaximumChannels < WYRM_CHANNELS || c.MinimumBitsPerSample > bits || c.MaximumBitsPerSample < bits ||
+        c.MinimumSampleFrequency > WYRM_SAMPLE_RATE || c.MaximumSampleFrequency < WYRM_SAMPLE_RATE)
+        return STATUS_NO_MATCH;
+
+    constexpr ULONG needed = sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEXTENSIBLE);
+    *outSize = needed;
+    if (size == 0 || !out) return STATUS_BUFFER_OVERFLOW;
+    if (size < needed) return STATUS_BUFFER_TOO_SMALL;
+    RtlZeroMemory(out, needed);
+    auto& f = *static_cast<KSDATAFORMAT*>(out);
+    auto& w = *reinterpret_cast<WAVEFORMATEXTENSIBLE*>(&f + 1);
+    f.FormatSize = needed;
+    f.SampleSize = WYRM_CHANNELS * bits / 8;
+    f.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+    f.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    f.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+    w.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    w.Format.nChannels = WYRM_CHANNELS;
+    w.Format.nSamplesPerSec = WYRM_SAMPLE_RATE;
+    w.Format.wBitsPerSample = static_cast<WORD>(bits);
+    w.Format.nBlockAlign = static_cast<WORD>(f.SampleSize);
+    w.Format.nAvgBytesPerSec = WYRM_SAMPLE_RATE * f.SampleSize;
+    w.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    w.Samples.wValidBitsPerSample = static_cast<WORD>(bits);
+    w.dwChannelMask = KSAUDIO_SPEAKER_STEREO;
+    w.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    return STATUS_SUCCESS;
 }
 
 STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDeviceDescription(PDEVICE_DESCRIPTION d)
@@ -300,7 +309,7 @@ WaveMiniport::NewStream(PMINIPORTWAVERTSTREAM* out, PPORTWAVERTSTREAM port, ULON
 {
     *out = nullptr;
     if (pin != WAVE_PIN_STREAM || (capture != FALSE) != m_capture) return STATUS_INVALID_PARAMETER;
-    const ULONG bits = FormatBits(format, format->FormatSize);
+    const ULONG bits = FormatBits(format);
     if (!bits) return STATUS_NO_MATCH;
     const NTSTATUS status = CableClaim(m_capture);
     if (!NT_SUCCESS(status)) return status;
