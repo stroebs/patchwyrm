@@ -22,7 +22,7 @@ Early: version 0.1.
 |---|---|---|---|
 | Linux | PipeWire 1.0+ | User-space sink and source | End to end, in CI, and with desktop apps [in a container](tests/docker/README.md) |
 | macOS | Tahoe 26.5.1+ | User-space Core Audio HAL plug-in | **Not yet compiled or tested** |
-| Windows x64 | 11 26H2+ (build 26300) | Kernel-mode WaveRT driver | Compiled, analyzed and INF-checked; the mixing code is unit tested. **Not yet loaded on a real machine** |
+| Windows x64 | 11 26H2+ (build 26300) | Kernel-mode WaveRT driver | In a Hyper-V machine under Driver Verifier: audio, levels, exclusive mode, reinstall. **Not yet on real hardware, or with a real microphone** |
 
 **Try the Windows driver in a virtual machine first.** A bug in a kernel driver
 can crash the whole system.
