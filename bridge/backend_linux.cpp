@@ -41,7 +41,22 @@ public:
 
     void start(const std::string& mic) override
     {
-        target_ = mic.empty() || mic == "default" ? "" : find_input(mic).id;
+        const std::string target = mic.empty() || mic == "default" ? "" : find_input(mic).id;
+        if (loop_) {
+            pw_thread_loop_lock(loop_);
+            close_mic();
+            target_ = target;
+            try {
+                if (!mic.empty()) open_mic();
+            } catch (...) {
+                close_mic();
+                pw_thread_loop_unlock(loop_);
+                throw;
+            }
+            pw_thread_loop_unlock(loop_);
+            return;
+        }
+        target_ = target;
         loop_ = pw_thread_loop_new("patchwyrm", nullptr);
         if (!loop_) throw std::runtime_error("cannot create the PipeWire loop");
 
@@ -51,18 +66,9 @@ public:
         source_ = stream("Patchwyrm source", &kSourceEvents,
                          pw_properties_new(PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, kSourceName,
                                            PW_KEY_NODE_DESCRIPTION, "Patchwyrm", nullptr));
-        if (!mic.empty()) {
-            auto* p = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_NODE_NAME,
-                                        "patchwyrm_mic", PW_KEY_NODE_DESCRIPTION, "Patchwyrm mixed-in input", nullptr);
-            if (!target_.empty()) pw_properties_set(p, PW_KEY_TARGET_OBJECT, target_.c_str());
-            mic_ = stream("Patchwyrm input", &kMicEvents, p);
-        }
         connect(sink_, PW_DIRECTION_INPUT);
         connect(source_, PW_DIRECTION_OUTPUT);
-        if (mic_) {
-            connect(mic_, PW_DIRECTION_INPUT);
-            watch_mic();
-        }
+        if (!mic.empty()) open_mic();
         if (pw_thread_loop_start(loop_) < 0) throw std::runtime_error("cannot start the PipeWire loop");
 
         // Wait until the devices are really there, or report why not.
@@ -122,10 +128,34 @@ private:
         // The cable's own streams never disconnect while PipeWire is up.
         if (b.started_ && (gone(b.sink_) || gone(b.source_))) b.lost_ = true;
         if (state == PW_STREAM_STATE_ERROR) {
-            std::fprintf(stderr, "patchwyrm: PipeWire: %s\n", error ? error : "unknown error");
+            b.shared_.report(std::string("PipeWire: ") + (error ? error : "unknown error"));
             b.error_ = error ? error : "unknown error";
         }
         pw_thread_loop_signal(b.loop_, false);
+    }
+
+    void open_mic()
+    {
+        auto* p = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_NODE_NAME,
+                                    "patchwyrm_mic", PW_KEY_NODE_DESCRIPTION, "Patchwyrm mixed-in input", nullptr);
+        if (!target_.empty()) pw_properties_set(p, PW_KEY_TARGET_OBJECT, target_.c_str());
+        mic_ = stream("Patchwyrm input", &kMicEvents, p);
+        connect(mic_, PW_DIRECTION_INPUT);
+        watch_mic();
+    }
+    void close_mic()
+    {
+        if (registry_) {
+            spa_hook_remove(&registry_hook_);
+            pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry_));
+        }
+        if (mic_) pw_stream_destroy(mic_);
+        registry_ = nullptr;
+        registry_hook_ = {};
+        mic_ = nullptr;
+        wanted_.clear();
+        substitute_ = false;
+        shared_.clear_problem();
     }
 
     static bool gone(pw_stream* s) { return pw_stream_get_state(s, nullptr) <= PW_STREAM_STATE_UNCONNECTED; }
@@ -160,9 +190,14 @@ private:
         } else if (!std::strcmp(type, PW_TYPE_INTERFACE_Link) &&
                    get(PW_KEY_LINK_INPUT_NODE) == std::to_string(pw_stream_get_node_id(b.mic_))) {
             const bool substitute = b.wanted_.empty();
-            if (b.substitute_.exchange(substitute) != substitute)
-                std::fprintf(stderr, substitute ? "patchwyrm: the mixed-in input is missing; silent until it appears\n"
-                                                : "patchwyrm: the mixed-in input is there again\n");
+            if (b.substitute_.exchange(substitute) != substitute) {
+                if (substitute) {
+                    b.shared_.report("the mixed-in input is missing; silent until it appears");
+                } else {
+                    std::fprintf(stderr, "patchwyrm: the mixed-in input is there again\n");
+                    b.shared_.clear_problem();
+                }
+            }
         }
     }
 
@@ -270,7 +305,7 @@ struct Lister {
     pw_metadata* metadata = nullptr;
     spa_hook core_hook{}, registry_hook{}, metadata_hook{};
     int pending = 0;
-    bool failed = false;
+    bool failed = false, cable = false;
     std::string default_name;
     std::vector<InputDevice> found;
 
@@ -281,6 +316,7 @@ struct Lister {
         const auto get = [&](const char* k) { const char* v = spa_dict_lookup(props, k); return std::string(v ? v : ""); };
         if (!std::strcmp(type, PW_TYPE_INTERFACE_Node)) {
             const std::string name = get(PW_KEY_NODE_NAME), description = get(PW_KEY_NODE_DESCRIPTION);
+            if (name == kSinkName) l.cable = true;
             if (get(PW_KEY_MEDIA_CLASS).rfind("Audio/Source", 0) == 0 && name != kSourceName)
                 l.found.push_back({name, description.empty() ? name : description, false});
         } else if (!std::strcmp(type, PW_TYPE_INTERFACE_Metadata) && get(PW_KEY_METADATA_NAME) == "default" && !l.metadata) {
@@ -317,14 +353,9 @@ struct Lister {
     }
 };
 
-} // namespace
-
-std::unique_ptr<Backend> make_backend(Shared& s) { return std::make_unique<LinuxBackend>(s); }
-
-std::vector<InputDevice> list_inputs()
+void look_around(Lister& l)
 {
     init_pipewire();
-    Lister l;
     l.loop = pw_main_loop_new(nullptr);
     pw_context* context = pw_context_new(pw_main_loop_get_loop(l.loop), nullptr, 0);
     l.core = context ? pw_context_connect(context, nullptr, 0) : nullptr;
@@ -350,5 +381,22 @@ std::vector<InputDevice> list_inputs()
     pw_main_loop_destroy(l.loop);
     if (l.failed) throw std::runtime_error("lost the connection to PipeWire");
     for (auto& d : l.found) d.is_default = d.id == l.default_name;
+}
+
+} // namespace
+
+std::unique_ptr<Backend> make_backend(Shared& s) { return std::make_unique<LinuxBackend>(s); }
+
+std::vector<InputDevice> list_inputs()
+{
+    Lister l;
+    look_around(l);
     return l.found;
+}
+
+bool cable_exists()
+{
+    Lister l;
+    look_around(l);
+    return l.cable;
 }

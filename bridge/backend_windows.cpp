@@ -156,13 +156,14 @@ public:
     }
     ~WindowsBackend() override
     {
-        stop_ = true;
-        if (thread_.joinable()) thread_.join();
+        stop_input();
     }
 
     void start(const std::string& mic) override
     {
+        stop_input();
         if (mic.empty()) return;
+        id_.clear();
         if (mic != "default") id_ = wide(find_input(mic).id);
         else find_input(mic); // refuse up front when Patchwyrm is the default
         thread_ = std::thread([this] { capture_thread(); });
@@ -175,7 +176,7 @@ public:
         DWORD got = 0;
         if (!DeviceIoControl(control_.h, WYRM_IOCTL_SET_LEVELS, const_cast<wyrm_levels_msg*>(&m), sizeof m, nullptr, 0,
                              &got, nullptr))
-            std::fprintf(stderr, "patchwyrm: setting levels failed (error %lu)\n", GetLastError());
+            shared_.report("setting levels failed (error " + std::to_string(GetLastError()) + ")");
     }
 
     void refresh_meters() override
@@ -187,8 +188,23 @@ public:
         shared_.peak_out = float(st.peak_out / 2147483648.0);
     }
 
+    // The driver can be removed or restarted under a running program.
+    bool alive() const override
+    {
+        wyrm_status st{};
+        return status(st);
+    }
+
 private:
-    bool status(wyrm_status& st)
+    void stop_input()
+    {
+        stop_ = true;
+        if (thread_.joinable()) thread_.join();
+        stop_ = false;
+        shared_.clear_problem();
+    }
+
+    bool status(wyrm_status& st) const
     {
         DWORD got = 0;
         return DeviceIoControl(control_.h, WYRM_IOCTL_GET_STATUS, nullptr, 0, &st, sizeof st, &got, nullptr) &&
@@ -207,7 +223,7 @@ private:
                 capture();
                 last.clear();
             } catch (const std::exception& e) {
-                if (last != e.what()) std::fprintf(stderr, "patchwyrm: input: %s; retrying\n", (last = e.what()).c_str());
+                if (last != e.what()) shared_.report("input: " + (last = e.what()) + "; retrying");
                 for (int i = 0; i < 10 && !stop_; ++i) Sleep(100);
             }
         }
@@ -247,6 +263,7 @@ private:
         std::vector<INT32> out;
         ULONGLONG checked = GetTickCount64();
         check(client->Start(), "starting the input");
+        shared_.clear_problem();
 
         while (!stop_) {
             WaitForSingleObject(event.h, 200);
@@ -345,6 +362,8 @@ template <class Fn> int for_each_node(Fn&& fn)
 } // namespace
 
 std::unique_ptr<Backend> make_backend(Shared& s) { return std::make_unique<WindowsBackend>(s); }
+
+bool cable_exists() { return false; } // the driver is shared; nothing to collide with
 
 std::vector<InputDevice> list_inputs()
 {

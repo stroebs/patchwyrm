@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Patchwyrm
+Comment=Virtual audio cable: levels, mute and the mixed-in input
+Exec=patchwyrm-ui
+Icon=audio-card
+Categories=AudioVideo;Audio;Mixer;
+StartupWMClass=patchwyrm

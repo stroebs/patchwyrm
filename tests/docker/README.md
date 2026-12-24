@@ -22,6 +22,8 @@ Keep the window open: WSL may shut down once nothing is attached to it.
 `patchwyrm run --mic "Virtual Mic" --mic-level -6` is already running in a
 terminal; type `app -6`, `mute mic`, `levels` and so on there.
 
+To try the window instead, type `quit` there and run `patchwyrm-ui`.
+
 1. Open `tone-440.wav` from the home folder in VLC (Applications > Multimedia)
    and choose Audio > Audio Device > Patchwyrm.
 2. Record in Audacity. Ubuntu's Audacity only lists "default" and "pipewire", so
@@ -43,8 +45,9 @@ v0.1.0 binary, checked against its `SHA256SUMS.txt`.
 sh tests/docker/run.sh test
 ```
 
-runs the unit tests, `linux_e2e.py` and `session_test.py` (PulseAudio clients and
-every live command), on both binaries. The release runs the `linux_e2e.py` it was
+runs the unit tests, `linux_e2e.py`, `session_test.py` (PulseAudio clients and
+every live command) and `ui_test.py` (mouse clicks in the `patchwyrm-ui` window).
+`linux_e2e.py` and `session_test.py` also run on the release. The release runs the `linux_e2e.py` it was
 published with, since the current one also covers bugs fixed later.
 
 ## Isolation

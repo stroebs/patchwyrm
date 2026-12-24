@@ -62,12 +62,12 @@ public:
     }
     ~MacBackend() override
     {
-        stop(mic_, mic_proc_);
-        stop(cable_, cable_proc_);
+        stop_input();
     }
 
     void start(const std::string& mic) override
     {
+        stop_input();
         if (mic.empty()) return;
         mic_ = by_uid(find_input(mic).id);
         if (mic_ == kAudioObjectUnknown) throw std::runtime_error("the input went away");
@@ -98,13 +98,22 @@ public:
         const OSStatus e = AudioObjectSetPropertyData(cable_, &a, 0, nullptr, sizeof d, &d);
         CFRelease(d);
         for (auto n : v) CFRelease(n);
-        if (e) std::fprintf(stderr, "patchwyrm: setting levels failed (%d)\n", int(e));
+        if (e) shared_.report("setting levels failed (" + std::to_string(e) + ")");
     }
     // The plug-in does not meter apps; the input's peak is measured here.
     bool has_app_meter() const override { return false; }
 
 private:
     static constexpr UInt32 kScratch = 8192;
+
+    void stop_input()
+    {
+        stop(mic_, mic_proc_);
+        stop(cable_, cable_proc_);
+        mic_proc_ = cable_proc_ = nullptr;
+        ring_.discard(ring_.fill());
+        drift_.restart();
+    }
 
     static void stop(AudioObjectID id, AudioDeviceIOProcID proc)
     {
@@ -193,6 +202,8 @@ private:
 } // namespace
 
 std::unique_ptr<Backend> make_backend(Shared& s) { return std::make_unique<MacBackend>(s); }
+
+bool cable_exists() { return false; } // the plug-in is shared; nothing to collide with
 
 std::vector<InputDevice> list_inputs()
 {

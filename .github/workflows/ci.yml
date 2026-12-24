@@ -15,17 +15,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake pkg-config libpipewire-0.3-dev pipewire pipewire-bin wireplumber dbus
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake pkg-config libpipewire-0.3-dev xorg-dev libwayland-dev libxkbcommon-dev libgl-dev pipewire pipewire-bin wireplumber dbus
       # Static C++ runtime, so the release needs only glibc and PipeWire.
-      - run: cmake -B build -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" && cmake --build build -j
+      - run: cmake -B build -DPATCHWYRM_UI=ON -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" && cmake --build build -j
       - run: ctest --test-dir build --output-on-failure -j5
       - name: End to end through a private PipeWire
         run: dbus-run-session -- python3 tests/linux_e2e.py build/patchwyrm
       - name: Package
         run: |
           mkdir -p dist/patchwyrm-linux-x64
-          cp build/patchwyrm drivers/linux/patchwyrm.service README.md LICENSE dist/patchwyrm-linux-x64/
-          strip dist/patchwyrm-linux-x64/patchwyrm
+          cp build/patchwyrm build/patchwyrm-ui drivers/linux/patchwyrm.service drivers/linux/patchwyrm-ui.desktop README.md LICENSE dist/patchwyrm-linux-x64/
+          cat build/_deps/imgui-src/LICENSE.txt build/_deps/glfw-src/LICENSE.md > dist/patchwyrm-linux-x64/THIRD-PARTY.txt
+          strip dist/patchwyrm-linux-x64/patchwyrm dist/patchwyrm-linux-x64/patchwyrm-ui
+          ldd dist/patchwyrm-linux-x64/patchwyrm-ui
           ldd dist/patchwyrm-linux-x64/patchwyrm
           objdump -T dist/patchwyrm-linux-x64/patchwyrm | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
           tar -C dist --owner=0 --group=0 -czf patchwyrm-linux-x64.tar.gz patchwyrm-linux-x64
@@ -73,7 +75,8 @@ jobs:
           $d = 'dist/patchwyrm-windows-x64'
           New-Item -ItemType Directory -Force "$d/driver" | Out-Null
           Copy-Item build/driver/package/* "$d/driver"
-          Copy-Item build/app/Release/patchwyrm.exe, build/driver/patchwyrm.pdb, scripts/test-sign-driver.ps1, docs/windows.md, README.md, LICENSE $d
+          Copy-Item build/app/Release/patchwyrm.exe, build/app/Release/patchwyrm-ui.exe, build/driver/patchwyrm.pdb, scripts/test-sign-driver.ps1, docs/windows.md, README.md, LICENSE $d
+          Get-Content build/app/_deps/imgui-src/LICENSE.txt, build/app/_deps/glfw-src/LICENSE.md | Set-Content "$d/THIRD-PARTY.txt"
           Compress-Archive $d patchwyrm-windows-x64.zip
       - uses: actions/upload-artifact@v7
         with:

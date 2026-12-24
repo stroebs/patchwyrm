@@ -14,13 +14,15 @@ RUN cd /dl && grep ' [ *]\?patchwyrm-linux-x64.tar.gz$' SHA256SUMS.txt > sum && 
 
 # A build from this checkout, the way CI does it.
 FROM base AS build
-RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make pkg-config libpipewire-0.3-dev
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates cmake g++ make pkg-config \
+      libpipewire-0.3-dev xorg-dev libwayland-dev libxkbcommon-dev libgl-dev
 WORKDIR /src
 COPY CMakeLists.txt ./
 COPY core core
 COPY bridge bridge
+COPY drivers/linux drivers/linux
 COPY tests/*.cpp tests/
-RUN cmake -B build -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" && cmake --build build -j
+RUN cmake -B build -DPATCHWYRM_UI=ON -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" && cmake --build build -j
 COPY tests/docker/virtual_mic.cpp /mic/
 RUN g++ -O2 /mic/virtual_mic.cpp -o /mic/virtual-mic $(pkg-config --cflags --libs libpipewire-0.3)
 
@@ -29,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pipewire pipewire-bin pipewire-pulse pipewire-alsa pipewire-jack wireplumber pulseaudio-utils dbus dbus-x11 \
       tigervnc-standalone-server tigervnc-tools novnc websockify python3 cmake \
       xfce4-session xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-terminal xfce4-pulseaudio-plugin thunar \
-      adwaita-icon-theme elementary-xfce-icon-theme fonts-dejavu-core x11-utils xdotool scrot \
+      adwaita-icon-theme elementary-xfce-icon-theme fonts-dejavu-core x11-utils xdotool scrot libgl1 libgl1-mesa-dri \
       pavucontrol qpwgraph audacity vlc \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 -s /bin/bash wyrm 2>/dev/null || usermod -l wyrm -d /home/wyrm -m ubuntu; \
@@ -39,7 +41,8 @@ COPY --from=build /mic/virtual-mic /usr/local/bin/
 COPY --from=release /release /opt/patchwyrm-release
 COPY tests/linux_e2e.py /src/tests/
 COPY tests/docker /src/tests/docker
-RUN ln -s /src/build/patchwyrm /usr/local/bin/patchwyrm \
+RUN ln -s /src/build/patchwyrm /src/build/patchwyrm-ui /usr/local/bin/ \
+ && install -Dm644 /src/drivers/linux/patchwyrm-ui.desktop -t /usr/share/applications \
  && ln -s /opt/patchwyrm-release/patchwyrm /usr/local/bin/patchwyrm-release \
  && install -Dm644 /src/tests/docker/patchwyrm.desktop /etc/xdg/autostart/patchwyrm.desktop
 # WirePlumber's Bluetooth monitor needs systemd-logind and exits without it.

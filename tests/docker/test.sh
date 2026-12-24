@@ -16,17 +16,18 @@ session() {
     wireplumber >> $log 2>&1 & pipewire-pulse >> $log 2>&1 &
     virtual-mic >> $log 2>&1 &
     wait_for "pactl list short sources | grep virtual_mic"
-    timeout 100 python3 /src/tests/docker/session_test.py "$0"; rc=$?
+    timeout 100 python3 /src/tests/docker/$1 "$0"; rc=$?
     [ $rc = 0 ] || cat $log
-    exit $rc' "$1"
+    exit $rc' "$1" "$2"
 }
 
 start 1-unit-tests ctest --test-dir /src/build --output-on-failure -j5
 start 2-e2e-source dbus-run-session -- python3 /src/tests/linux_e2e.py /src/build/patchwyrm
 # The release is held to the end-to-end test it was published with.
 start 2-e2e-release dbus-run-session -- python3 /opt/patchwyrm-release/linux_e2e.py /opt/patchwyrm-release/patchwyrm
-start 3-session-source session patchwyrm
-start 3-session-release session patchwyrm-release
+start 3-session-source session patchwyrm session_test.py
+start 3-session-release session patchwyrm-release session_test.py
+start 4-window session patchwyrm-ui ui_test.py
 wait
 failed=0
 for f in "$out"/*.rc; do
