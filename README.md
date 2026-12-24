@@ -16,7 +16,7 @@ use anything else.
 
 ## Status
 
-Early: version 0.1.
+Early: version 0.2.
 
 | Platform | Needs | How it works | Tested |
 |---|---|---|---|
